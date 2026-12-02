@@ -64,15 +64,14 @@ jobs:
           git commit -m "成績を更新（$(date -u -d '+9 hours' '+%Y-%m-%d %H:%M') JST 時点）"
           git push
 
-  deploy:
+  # 公開は「ファイルを置く(build)」と「公開する(deploy)」を別のジョブに分けてある。
+  # 以前は1つのジョブの中で、置いた直後に公開していた。すると GitHub 側の反映が
+  # 間に合わず「置いたファイルが見つからない」で落ちることがあった
+  # （2026-11-28 と 12-01。データは保存されたのにサイトだけ古いままになった）。
+  # ジョブを分けるのが GitHub 公式の標準の形で、ジョブの切り替えの間に反映が済む。
+  build:
     needs: update
     runs-on: ubuntu-latest
-    permissions:
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - name: リポジトリを取得（更新後の中身）
         uses: actions/checkout@v4
@@ -85,5 +84,27 @@ jobs:
       - uses: actions/upload-pages-artifact@v3
         with:
           path: .
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.retry.outputs.page_url || steps.deployment.outputs.page_url }}
+    steps:
       - id: deployment
         uses: actions/deploy-pages@v4
+        # 一時的な不調で落ちても、ここでは止めずに下でやり直す
+        continue-on-error: true
+
+      - name: 公開に失敗したので、30秒待ってやり直す
+        if: steps.deployment.outcome == 'failure'
+        run: sleep 30
+
+      - id: retry
+        if: steps.deployment.outcome == 'failure'
+        uses: actions/deploy-pages@v4
+        # やり直しも失敗したら、ここで本当に失敗にする（人に気づいてもらう）
